@@ -150,3 +150,24 @@ def upsert_previsao_safra(engine: Engine, df_preds: pd.DataFrame) -> int:
     return _upsert_dataframe(
         engine, "fact_previsao_safra", df_preds[cols], ["codigo_ibge", "ano", "modelo"]
     )
+
+
+def upsert_cenarios_safra(engine: Engine, df_cenarios: pd.DataFrame) -> int:
+    """Persiste cenários probabilísticos P10/P50/P90 da safra por município."""
+    if df_cenarios.empty:
+        return 0
+    cols = [
+        "codigo_ibge",
+        "ano_safra",
+        "modelo",
+        "p10_seco_kg_ha",
+        "p50_base_kg_ha",
+        "p90_chuvoso_kg_ha",
+        "amplitude_risco_kg_ha",
+        "dias_observados",
+        "dias_previsao_14d",
+        "dias_simulados",
+    ]
+    return _upsert_dataframe(
+        engine, "fact_cenarios_safra", df_cenarios[cols], ["codigo_ibge", "ano_safra", "modelo"]
+    )

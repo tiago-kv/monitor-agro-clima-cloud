@@ -21,6 +21,9 @@ Pipeline de Engenharia de Dados, Analytics e Machine Learning para monitoramento
 ### Alertas de Déficit Hídrico — Próximos 14 Dias
 ![Alertas de Déficit Hídrico 14 Dias](outputs/previsao_14d_alertas.png)
 
+### Simulação de Cenários da Safra (`P10 / P50 / P90`)
+![Cenários de Safra P10 P50 P90](outputs/cenarios_safra_p10_p50_p90.png)
+
 ### Previsão de Produtividade da Soja (ML — Validação Out-of-Time)
 ![ML Produtividade Soja OOT](outputs/ml_produtividade_oot.png)
 

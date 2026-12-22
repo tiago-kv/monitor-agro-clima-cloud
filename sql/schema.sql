@@ -56,6 +56,20 @@ CREATE TABLE IF NOT EXISTS fact_previsao_safra (
     PRIMARY KEY (codigo_ibge, ano, modelo)
 );
 
+CREATE TABLE IF NOT EXISTS fact_cenarios_safra (
+    codigo_ibge VARCHAR(7) NOT NULL REFERENCES dim_municipios(codigo_ibge),
+    ano_safra INTEGER NOT NULL,
+    modelo VARCHAR(60) NOT NULL,
+    p10_seco_kg_ha DOUBLE PRECISION,
+    p50_base_kg_ha DOUBLE PRECISION,
+    p90_chuvoso_kg_ha DOUBLE PRECISION,
+    amplitude_risco_kg_ha DOUBLE PRECISION,
+    dias_observados INTEGER,
+    dias_previsao_14d INTEGER,
+    dias_simulados INTEGER,
+    PRIMARY KEY (codigo_ibge, ano_safra, modelo)
+);
+
 CREATE OR REPLACE VIEW vw_resumo_hidrico_mensal AS
 SELECT
     m.codigo_ibge,

@@ -17,6 +17,7 @@ from sqlalchemy import text
 from src.db import (
     get_engine,
     init_schema,
+    upsert_cenarios_safra,
     upsert_clima,
     upsert_municipios,
     upsert_previsao_14d,
@@ -24,7 +25,7 @@ from src.db import (
     upsert_producao,
 )
 from src.extract import POLOS_AGRO
-from src.model import train_and_evaluate_yield_model
+from src.model import simulate_safra_scenarios, train_and_evaluate_yield_model
 from src.transform import (
     build_safra_features,
     classify_forecast_alerts_14d,
@@ -137,20 +138,40 @@ def test_safra_features_and_oot_model(tmp_path: Path) -> None:
     assert len(df_safra) == 20
 
     plot_path = tmp_path / "ml_oot.png"
-    metrics, df_preds = train_and_evaluate_yield_model(
-        df_safra, oot_cutoff_year=2021, output_path=plot_path
+    metrics, df_preds, best_model = train_and_evaluate_yield_model(
+        df_safra, oot_cutoff_year=2021, output_path=plot_path, return_model=True
     )
     assert metrics["best_model"] in ("Ridge", "LightGBM")
     assert plot_path.exists() and plot_path.stat().st_size > 0
     assert len(df_preds) == 20
 
-    # Valida persistência idempotente em fact_previsao_safra
+    # Valida simulação de cenários P10/P50/P90 e persistência idempotente
+    scen_plot = tmp_path / "cenarios.png"
+    df_cenarios = simulate_safra_scenarios(
+        model=best_model,
+        model_name=str(metrics["best_model"]),
+        df_safra_hist=df_safra,
+        df_clima=df_clima,
+        df_forecast_14d=pd.DataFrame(),
+        df_municipios=df_mun,
+        ano_safra_alvo=2024,
+        output_path=scen_plot,
+    )
+    assert len(df_cenarios) == 4
+    assert (df_cenarios["p10_seco_kg_ha"] <= df_cenarios["p50_base_kg_ha"]).all()
+    assert (df_cenarios["p50_base_kg_ha"] <= df_cenarios["p90_chuvoso_kg_ha"]).all()
+    assert scen_plot.exists() and scen_plot.stat().st_size > 0
+
     engine = get_engine(f"sqlite:///{(tmp_path / 'ml.db').as_posix()}")
     init_schema(engine)
     upsert_municipios(engine, POLOS_AGRO[:4])
     upsert_producao(engine, df_prod)
     upsert_previsao_safra(engine, df_preds)
     upsert_previsao_safra(engine, df_preds)
+    upsert_cenarios_safra(engine, df_cenarios)
+    upsert_cenarios_safra(engine, df_cenarios)
     with engine.connect() as conn:
         n_preds = conn.execute(text("SELECT COUNT(*) FROM fact_previsao_safra")).scalar_one()
+        n_cen = conn.execute(text("SELECT COUNT(*) FROM fact_cenarios_safra")).scalar_one()
     assert n_preds == 20
+    assert n_cen == 4
