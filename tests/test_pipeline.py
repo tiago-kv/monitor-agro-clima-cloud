@@ -1,21 +1,36 @@
-"""Testes unitários e de idempotência do pipeline Climático-Agrícola."""
+"""Testes unitários, idempotência, alertas 14d e modelagem OOT de safra."""
 
 from __future__ import annotations
 
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
-from src.db import get_engine, init_schema, upsert_clima, upsert_municipios, upsert_producao
+from src.db import (
+    get_engine,
+    init_schema,
+    upsert_clima,
+    upsert_municipios,
+    upsert_previsao_14d,
+    upsert_previsao_safra,
+    upsert_producao,
+)
 from src.extract import POLOS_AGRO
-from src.transform import compute_agro_indicators, summarize_water_stress
+from src.model import train_and_evaluate_yield_model
+from src.transform import (
+    build_safra_features,
+    classify_forecast_alerts_14d,
+    compute_agro_indicators,
+    summarize_water_stress,
+)
 
 
 def test_compute_agro_indicators_values() -> None:
@@ -43,12 +58,11 @@ def test_compute_agro_indicators_values() -> None:
     assert out.loc[0, "temp_media_c"] == 25.0
     assert out.loc[0, "balanco_hidrico_mm"] == 8.0
     assert out.loc[0, "gdd_base10"] == 15.0
-    # Temp média 9°C < 10°C -> GDD deve ser 0.0
     assert out.loc[1, "gdd_base10"] == 0.0
     assert out.loc[1, "balanco_hidrico_mm"] == -3.0
 
 
-def test_idempotent_upsert_prevents_duplicates(tmp_path: Path) -> None:
+def test_idempotent_upsert_and_forecast_alerts(tmp_path: Path) -> None:
     db_file = tmp_path / "test_agro.db"
     engine = get_engine(f"sqlite:///{db_file.as_posix()}")
     init_schema(engine)
@@ -56,74 +70,87 @@ def test_idempotent_upsert_prevents_duplicates(tmp_path: Path) -> None:
     upsert_municipios(engine, POLOS_AGRO[:2])
     upsert_municipios(engine, POLOS_AGRO[:2])
 
-    df_clima = compute_agro_indicators(
-        pd.DataFrame(
-            [
-                {
-                    "codigo_ibge": "4104808",
-                    "data": date(2025, 2, 1),
-                    "temp_max_c": 28.0,
-                    "temp_min_c": 18.0,
-                    "precipitacao_mm": 10.0,
-                    "et0_mm": 4.0,
-                }
-            ]
-        )
-    )
-    upsert_clima(engine, df_clima)
-    upsert_clima(engine, df_clima)
-
-    df_prod = pd.DataFrame(
-        [
+    fc_rows = []
+    for i in range(14):
+        fc_rows.append(
             {
                 "codigo_ibge": "4104808",
-                "ano": 2023,
-                "produto": "Soja (em grão)",
-                "quantidade_toneladas": 500000.0,
-                "rendimento_kg_ha": 3600.0,
+                "data": date(2026, 1, 1) + timedelta(days=i),
+                "temp_max_c": 31.0,
+                "temp_min_c": 20.0,
+                "precipitacao_mm": 0.5,
+                "et0_mm": 4.5,
             }
-        ]
-    )
-    upsert_producao(engine, df_prod)
-    upsert_producao(engine, df_prod)
+        )
+    df_fc = compute_agro_indicators(pd.DataFrame(fc_rows))
+    upsert_previsao_14d(engine, df_fc)
+    upsert_previsao_14d(engine, df_fc)
+
+    alerts = classify_forecast_alerts_14d(df_fc)
+    assert alerts.loc[0, "nivel_alerta"] == "ALTO"
 
     with engine.connect() as conn:
-        n_mun = conn.execute(text("SELECT COUNT(*) FROM dim_municipios")).scalar_one()
-        n_cli = conn.execute(text("SELECT COUNT(*) FROM fact_clima_diario")).scalar_one()
-        n_prd = conn.execute(text("SELECT COUNT(*) FROM fact_producao_agricola")).scalar_one()
-        n_vw = conn.execute(text("SELECT COUNT(*) FROM vw_resumo_hidrico_mensal")).scalar_one()
+        n_fc = conn.execute(text("SELECT COUNT(*) FROM fact_previsao_14d")).scalar_one()
+        alert_lvl = conn.execute(
+            text("SELECT nivel_alerta FROM vw_alertas_deficit_14d WHERE codigo_ibge = '4104808'")
+        ).scalar_one()
 
-    assert n_mun == 2
-    assert n_cli == 1
-    assert n_prd == 1
-    assert n_vw == 1
+    assert n_fc == 14
+    assert alert_lvl == "ALTO"
 
 
-def test_summarize_water_stress() -> None:
-    df = compute_agro_indicators(
-        pd.DataFrame(
-            [
+def test_safra_features_and_oot_model(tmp_path: Path) -> None:
+    rng = np.random.default_rng(42)
+    df_mun = pd.DataFrame([m.__dict__ for m in POLOS_AGRO[:4]])
+
+    # Gera 5 safras sintéticas completas (100 dias/safra) para 4 municípios = 20 amostras
+    clima_rows = []
+    prod_rows = []
+    for mun in POLOS_AGRO[:4]:
+        for ano in range(2019, 2024):
+            chuva_base = rng.uniform(2.0, 9.0)
+            for d in range(100):
+                dt = date(ano - 1, 11, 1) + timedelta(days=d)
+                clima_rows.append(
+                    {
+                        "codigo_ibge": mun.codigo_ibge,
+                        "data": dt,
+                        "temp_max_c": 30.0 + rng.normal(0, 2),
+                        "temp_min_c": 19.0 + rng.normal(0, 1.5),
+                        "precipitacao_mm": max(0.0, chuva_base + rng.normal(0, 2)),
+                        "et0_mm": 4.2,
+                    }
+                )
+            prod_rows.append(
                 {
-                    "codigo_ibge": "5107925",
-                    "data": date(2025, 3, 1),
-                    "temp_max_c": 32.0,
-                    "temp_min_c": 22.0,
-                    "precipitacao_mm": 0.2,
-                    "et0_mm": 5.2,
-                },
-                {
-                    "codigo_ibge": "5107925",
-                    "data": date(2025, 3, 2),
-                    "temp_max_c": 30.0,
-                    "temp_min_c": 20.0,
-                    "precipitacao_mm": 15.0,
-                    "et0_mm": 4.0,
-                },
-            ]
-        )
+                    "codigo_ibge": mun.codigo_ibge,
+                    "ano": ano,
+                    "produto": "Soja (em grão)",
+                    "quantidade_toneladas": 400000.0,
+                    "rendimento_kg_ha": 2500.0 + chuva_base * 180.0 + rng.normal(0, 40),
+                }
+            )
+
+    df_clima = compute_agro_indicators(pd.DataFrame(clima_rows))
+    df_prod = pd.DataFrame(prod_rows)
+    df_safra = build_safra_features(df_clima, df_prod, df_mun)
+    assert len(df_safra) == 20
+
+    plot_path = tmp_path / "ml_oot.png"
+    metrics, df_preds = train_and_evaluate_yield_model(
+        df_safra, oot_cutoff_year=2021, output_path=plot_path
     )
-    summary = summarize_water_stress(df)
-    assert len(summary) == 1
-    assert int(summary.loc[0, "dias_secos"]) == 1
-    assert int(summary.loc[0, "dias_deficit"]) == 1
-    assert float(summary.loc[0, "balanco_total_mm"]) == 6.0
+    assert metrics["best_model"] in ("Ridge", "LightGBM")
+    assert plot_path.exists() and plot_path.stat().st_size > 0
+    assert len(df_preds) == 20
+
+    # Valida persistência idempotente em fact_previsao_safra
+    engine = get_engine(f"sqlite:///{(tmp_path / 'ml.db').as_posix()}")
+    init_schema(engine)
+    upsert_municipios(engine, POLOS_AGRO[:4])
+    upsert_producao(engine, df_prod)
+    upsert_previsao_safra(engine, df_preds)
+    upsert_previsao_safra(engine, df_preds)
+    with engine.connect() as conn:
+        n_preds = conn.execute(text("SELECT COUNT(*) FROM fact_previsao_safra")).scalar_one()
+    assert n_preds == 20

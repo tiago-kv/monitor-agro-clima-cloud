@@ -34,7 +34,6 @@ def init_schema(engine: Engine, schema_path: Path = SCHEMA_PATH) -> None:
     statements = [stmt.strip() for stmt in ddl.split(";") if stmt.strip()]
     with engine.begin() as conn:
         for stmt in statements:
-            # SQLite não suporta CREATE OR REPLACE VIEW
             if engine.dialect.name == "sqlite" and stmt.upper().startswith("CREATE OR REPLACE VIEW"):
                 stmt = stmt.replace("CREATE OR REPLACE VIEW", "CREATE VIEW IF NOT EXISTS", 1)
             conn.execute(text(stmt))
@@ -45,6 +44,7 @@ def _upsert_dataframe(
     table_name: str,
     df: pd.DataFrame,
     pk_cols: list[str],
+    chunk_size: int = 500,
 ) -> int:
     """Executa UPSERT idempotente em lotes para PostgreSQL ou SQLite."""
     if df.empty:
@@ -58,13 +58,15 @@ def _upsert_dataframe(
     update_cols = [c for c in df.columns if c not in pk_cols]
 
     with engine.begin() as conn:
-        stmt = insert_fn(table).values(records)
-        if update_cols:
-            set_map = {col: getattr(stmt.excluded, col) for col in update_cols}
-            stmt = stmt.on_conflict_do_update(index_elements=pk_cols, set_=set_map)
-        else:
-            stmt = stmt.on_conflict_do_nothing(index_elements=pk_cols)
-        conn.execute(stmt)
+        for start in range(0, len(records), chunk_size):
+            batch = records[start : start + chunk_size]
+            stmt = insert_fn(table).values(batch)
+            if update_cols:
+                set_map = {col: getattr(stmt.excluded, col) for col in update_cols}
+                stmt = stmt.on_conflict_do_update(index_elements=pk_cols, set_=set_map)
+            else:
+                stmt = stmt.on_conflict_do_nothing(index_elements=pk_cols)
+            conn.execute(stmt)
     return len(records)
 
 
@@ -102,6 +104,26 @@ def upsert_clima(engine: Engine, df_clima: pd.DataFrame) -> int:
     return _upsert_dataframe(engine, "fact_clima_diario", df_clima[cols], ["codigo_ibge", "data"])
 
 
+def upsert_previsao_14d(engine: Engine, df_forecast: pd.DataFrame) -> int:
+    """Substitui a janela vigente de previsão 14 dias e grava via UPSERT idempotente."""
+    if df_forecast.empty:
+        return 0
+    cols = [
+        "codigo_ibge",
+        "data",
+        "temp_max_c",
+        "temp_min_c",
+        "temp_media_c",
+        "precipitacao_mm",
+        "et0_mm",
+        "balanco_hidrico_mm",
+        "gdd_base10",
+    ]
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM fact_previsao_14d"))
+    return _upsert_dataframe(engine, "fact_previsao_14d", df_forecast[cols], ["codigo_ibge", "data"])
+
+
 def upsert_producao(engine: Engine, df_prod: pd.DataFrame) -> int:
     """Persiste produtividade agrícola municipal com idempotência por (codigo_ibge, ano, produto)."""
     if df_prod.empty:
@@ -109,4 +131,22 @@ def upsert_producao(engine: Engine, df_prod: pd.DataFrame) -> int:
     cols = ["codigo_ibge", "ano", "produto", "quantidade_toneladas", "rendimento_kg_ha"]
     return _upsert_dataframe(
         engine, "fact_producao_agricola", df_prod[cols], ["codigo_ibge", "ano", "produto"]
+    )
+
+
+def upsert_previsao_safra(engine: Engine, df_preds: pd.DataFrame) -> int:
+    """Persiste predições de rendimento de safra (kg/ha) para auditoria OOT e dashboard."""
+    if df_preds.empty:
+        return 0
+    cols = [
+        "codigo_ibge",
+        "ano",
+        "modelo",
+        "rendimento_real_kg_ha",
+        "rendimento_previsto_kg_ha",
+        "erro_absoluto_kg_ha",
+        "conjunto",
+    ]
+    return _upsert_dataframe(
+        engine, "fact_previsao_safra", df_preds[cols], ["codigo_ibge", "ano", "modelo"]
     )

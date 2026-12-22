@@ -1,4 +1,4 @@
-"""Dashboard interativo em Streamlit para monitoramento climático-agrícola."""
+"""Dashboard interativo em Streamlit: Alertas 14d, Histórico Hídrico e ML de Safra."""
 
 from __future__ import annotations
 
@@ -18,23 +18,27 @@ from src.db import get_engine
 load_dotenv()
 
 st.set_page_config(
-    page_title="Monitor Climático-Agrícola",
+    page_title="Monitor Climático-Agrícola & ML",
     layout="wide",
 )
 
-st.title("Monitor Climático-Agrícola & Pipeline Cloud")
-st.caption("Séries diárias (Open-Meteo) + Produtividade Municipal (IBGE PAM) persistidas em PostgreSQL / SQLite.")
+st.title("Monitor Climático-Agrícola & Previsão de Safra")
+st.caption(
+    "Open-Meteo (Histórico + Previsão 14 dias) + IBGE PAM (10 anos) + ML de Produtividade (Soja) em PostgreSQL / SQLite."
+)
 
 engine = get_engine()
 
 try:
+    df_alertas = pd.read_sql("SELECT * FROM vw_alertas_deficit_14d ORDER BY balanco_14d_mm ASC", engine)
     df_mensal = pd.read_sql("SELECT * FROM vw_resumo_hidrico_mensal ORDER BY ano_mes", engine)
-    df_prod = pd.read_sql(
+    df_ml = pd.read_sql(
         """
-        SELECT m.nome || '/' || m.uf AS polo, p.ano, p.produto, p.quantidade_toneladas, p.rendimento_kg_ha
-        FROM fact_producao_agricola p
+        SELECT m.nome || '/' || m.uf AS polo, p.ano, p.modelo, p.conjunto,
+               p.rendimento_real_kg_ha, p.rendimento_previsto_kg_ha, p.erro_absoluto_kg_ha
+        FROM fact_previsao_safra p
         JOIN dim_municipios m ON m.codigo_ibge = p.codigo_ibge
-        ORDER BY p.ano, polo
+        ORDER BY p.ano DESC, polo
         """,
         engine,
     )
@@ -42,27 +46,56 @@ except Exception as exc:
     st.error(f"Banco ainda não inicializado. Execute `python src/pipeline.py` primeiro. Detalhe: {exc}")
     st.stop()
 
-if df_mensal.empty:
-    st.warning("Sem dados carregados. Rode `python src/pipeline.py` para popular o banco.")
-    st.stop()
+tab1, tab2, tab3 = st.tabs(
+    ["Alertas 14 Dias (Curto Prazo)", "Histórico Hídrico (SQL)", "Previsão de Safra (ML)"]
+)
 
-polos = sorted((df_mensal["municipio"] + "/" + df_mensal["uf"]).unique().tolist())
-selecionado = st.selectbox("Selecione o Polo Agrícola", ["Todos"] + polos)
+with tab1:
+    st.subheader("Projeção Climática e Risco de Déficit Hídrico — Próximos 14 Dias")
+    if df_alertas.empty:
+        st.info("Sem previsão de 14 dias carregada. Rode `python src/pipeline.py`.")
+    else:
+        n_alto = int((df_alertas["nivel_alerta"] == "ALTO").sum())
+        n_mod = int((df_alertas["nivel_alerta"] == "MODERADO").sum())
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Polos Monitorados", len(df_alertas))
+        c2.metric("Alerta ALTO (<= -30 mm)", n_alto)
+        c3.metric("Alerta MODERADO (< 0 mm)", n_mod)
+        c4.metric("Chuva Média 14d", f"{df_alertas['chuva_14d_mm'].mean():.1f} mm")
 
-df_view = df_mensal.copy()
-df_view["polo"] = df_view["municipio"] + "/" + df_view["uf"]
-if selecionado != "Todos":
-    df_view = df_view[df_view["polo"] == selecionado]
+        st.dataframe(df_alertas, use_container_width=True)
+        img_14d = PROJECT_ROOT / "outputs" / "previsao_14d_alertas.png"
+        if img_14d.exists():
+            st.image(str(img_14d), caption="Balanço hídrico projetado para os próximos 14 dias")
 
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Chuva Acumulada", f"{df_view['chuva_acumulada_mm'].sum():,.0f} mm")
-col2.metric("Evapotranspiração (ET0)", f"{df_view['et0_acumulada_mm'].sum():,.0f} mm")
-col3.metric("Balanço Hídrico", f"{df_view['balanco_hidrico_mm'].sum():,.0f} mm")
-col4.metric("GDD Acumulado (Base 10°C)", f"{df_view['gdd_acumulado'].sum():,.0f}")
+with tab2:
+    st.subheader("Resumo Hídrico Mensal (View SQL)")
+    if not df_mensal.empty:
+        df_view = df_mensal.copy()
+        df_view["polo"] = df_view["municipio"] + "/" + df_view["uf"]
+        polos = sorted(df_view["polo"].unique().tolist())
+        selecionado = st.selectbox("Filtrar Polo Agrícola", ["Todos"] + polos)
+        if selecionado != "Todos":
+            df_view = df_view[df_view["polo"] == selecionado]
 
-st.subheader("Resumo Hídrico Mensal (SQL View)")
-st.dataframe(df_view, use_container_width=True)
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Chuva Acumulada", f"{df_view['chuva_acumulada_mm'].sum():,.0f} mm")
+        k2.metric("ET0 Acumulada", f"{df_view['et0_acumulada_mm'].sum():,.0f} mm")
+        k3.metric("Balanço Hídrico", f"{df_view['balanco_hidrico_mm'].sum():,.0f} mm")
+        st.dataframe(df_view.tail(60), use_container_width=True)
 
-if not df_prod.empty:
-    st.subheader("Produtividade Municipal de Soja (IBGE PAM)")
-    st.dataframe(df_prod, use_container_width=True)
+with tab3:
+    st.subheader("Estimativa de Rendimento de Soja (kg/ha) — Validação Out-of-Time")
+    if df_ml.empty:
+        st.info("Modelo ainda não treinado. Rode `python src/pipeline.py` com histórico IBGE.")
+    else:
+        oot = df_ml[df_ml["conjunto"] == "oot_test"]
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Modelo Selecionado", str(df_ml["modelo"].iloc[0]))
+        m2.metric("MAE Out-of-Time", f"{oot['erro_absoluto_kg_ha'].mean():.1f} kg/ha")
+        m3.metric("Observações OOT", len(oot))
+
+        img_ml = PROJECT_ROOT / "outputs" / "ml_produtividade_oot.png"
+        if img_ml.exists():
+            st.image(str(img_ml), caption="Real vs Previsto (OOT) e impacto das variáveis climáticas")
+        st.dataframe(df_ml, use_container_width=True)

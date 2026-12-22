@@ -1,6 +1,34 @@
-# Monitor Climático-Agrícola & Pipeline Cloud
+# Monitor Climático-Agrícola, Alertas 14 Dias & Previsão de Safra (ML)
 
-Pipeline de Engenharia de Dados e Analytics para monitoramento agrometeorológico de **5 polos agrícolas brasileiros** (Cascavel/PR, Sorriso/MT, Rio Verde/GO, Ribeirão Preto/SP e Barreiras/BA), integrando séries diárias da **Open-Meteo** e produtividade municipal da **PAM/IBGE SIDRA** com persistência idempotente em **PostgreSQL / Supabase** e automação via **GitHub Actions**.
+Pipeline de Engenharia de Dados, Analytics e Machine Learning para monitoramento de **12 polos agrícolas brasileiros** (PR, MT, GO, MS, BA, RS e MA), integrando:
+1. **Histórico Climático (Open-Meteo Archive):** `51.492` registros diários (2013–2025) com Balanço Hídrico (`Chuva − ET0`) e Graus-Dia (`GDD base 10°C`).
+2. **Previsão Climática 14 Dias (Open-Meteo Forecast):** projeção diária de chuva e ET0 com geração automática de **alertas de déficit hídrico (`ALTO`, `MODERADO`, `BAIXO`)** em SQL (`vw_alertas_deficit_14d`).
+3. **Produtividade Municipal (IBGE PAM — 10 anos) + ML (LightGBM vs Ridge):** `120` observações município-safra (2014–2023) com validação temporal **Out-of-Time (OOT)** (`treino <= 2021`, `teste 2022–2023`).
+4. **Persistência Idempotente & DataOps:** Star Schema em **PostgreSQL / Supabase** (`UPSERT` via `ON CONFLICT`) com fallback SQLite local, dashboard **Streamlit** em 3 abas e cron semanal no **GitHub Actions**.
+
+---
+
+## Resultados Reais Verificados
+* **Ingestão:** `12` municípios · `51.492` registros climáticos · `168` previsões diárias (14d) · `120` safras IBGE (2014–2023).
+* **Modelo de Produtividade de Soja (OOT 2022–2023, `N = 24`):**
+  * **Modelo vencedor:** `LightGBM`
+  * **MAE Out-of-Time:** `501,2 kg/ha` · **MAPE:** `15,79%` · **RMSE:** `597,2 kg/ha`
+
+---
+
+## Evidências Visuais (`outputs/`)
+
+### Alertas de Déficit Hídrico — Próximos 14 Dias
+![Alertas de Déficit Hídrico 14 Dias](outputs/previsao_14d_alertas.png)
+
+### Previsão de Produtividade da Soja (ML — Validação Out-of-Time)
+![ML Produtividade Soja OOT](outputs/ml_produtividade_oot.png)
+
+### Balanço Hídrico Acumulado (Últimos 180 Dias)
+![Balanço Hídrico Polos](outputs/balanco_hidrico_polos.png)
+
+### Produtividade Municipal de Soja (IBGE PAM)
+![Produtividade IBGE Polos](outputs/produtividade_ibge_polos.png)
 
 ---
 
@@ -10,47 +38,35 @@ Pipeline de Engenharia de Dados e Analytics para monitoramento agrometeorológic
 02-monitor-agro-clima/
 ├── .github/workflows/
 │   ├── ci.yml                  # Testes automatizados (pytest)
-│   └── update_pipeline.yml     # Cron semanal DataOps para carga incremental
+│   └── update_pipeline.yml     # Cron semanal DataOps
 ├── app/
-│   └── dashboard.py            # Dashboard interativo em Streamlit
+│   └── dashboard.py            # Dashboard Streamlit (Alertas 14d, Histórico e ML)
 ├── outputs/                    # Gráficos gerados pelo pipeline
 ├── sql/
-│   └── schema.sql              # DDL Star Schema + View vw_resumo_hidrico_mensal
+│   └── schema.sql              # Star Schema + vw_resumo_hidrico_mensal + vw_alertas_deficit_14d
 ├── src/
-│   ├── extract.py              # Ingestão resiliente (Open-Meteo + IBGE SIDRA)
-│   ├── transform.py            # Balanço hídrico (Chuva - ET0) e Graus-Dia (GDD)
+│   ├── extract.py              # Open-Meteo (Archive + Forecast 14d) + IBGE PAM (10 anos)
+│   ├── transform.py            # Balanço hídrico, GDD, alertas 14d e features de safra
+│   ├── model.py                # Ridge vs LightGBM em split temporal OOT
 │   ├── db.py                   # UPSERT idempotente (PostgreSQL/Supabase ou SQLite)
-│   └── pipeline.py             # Orquestrador CLI e geração de figuras
+│   └── pipeline.py             # Orquestrador CLI completo
 ├── tests/
-│   └── test_pipeline.py        # Testes de cálculo e idempotência
+│   └── test_pipeline.py        # Testes de cálculo, idempotência, alertas 14d e ML OOT
 ├── DECISOES.md
 └── requirements.txt
 ```
 
 ---
 
-## Evidências Visuais (`outputs/`)
-
-### Balanço Hídrico Acumulado nos Polos Agrícolas (Jan–Jun 2025)
-![Balanço Hídrico Polos](outputs/balanco_hidrico_polos.png)
-
-### Produtividade Municipal de Soja (IBGE PAM 2021–2023)
-![Produtividade IBGE Polos](outputs/produtividade_ibge_polos.png)
-
----
-
 ## Como Executar
 
-### 1. Configurar Banco (Opcional: Supabase/PostgreSQL)
-Copie `.env.example` para `.env` e informe sua `DATABASE_URL` do Supabase/PostgreSQL (se omitido, o projeto usa SQLite local em `data/agro_monitor.db`).
-
-### 2. Rodar Testes e Pipeline Real
 ```powershell
+# 1. Testes unitários e de idempotência
 pytest -v
-python src/pipeline.py --start-date 2025-01-01 --end-date 2025-06-30
-```
 
-### 3. Abrir Dashboard Streamlit
-```powershell
+# 2. Pipeline completo (Histórico + Previsão 14d + IBGE 10 anos + ML)
+python src/pipeline.py --start-date 2013-10-01 --end-date 2025-06-30
+
+# 3. Dashboard interativo em Streamlit
 streamlit run app/dashboard.py
 ```

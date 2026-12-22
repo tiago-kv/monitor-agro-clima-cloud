@@ -1,4 +1,4 @@
-"""Extração resiliente de séries climáticas (Open-Meteo) e produtividade agrícola (IBGE SIDRA)."""
+"""Extração resiliente: Open-Meteo (Archive + Forecast 14d) e IBGE SIDRA (PAM 10 anos)."""
 
 from __future__ import annotations
 
@@ -23,12 +23,20 @@ class MunicipioAgro:
     longitude: float
 
 
+# 12 polos estratégicos de grãos no Brasil (Sul, Centro-Oeste, Sudeste e MATOPIBA)
 POLOS_AGRO: List[MunicipioAgro] = [
     MunicipioAgro("4104808", "Cascavel", "PR", "Soja / Milho", -24.9555, -53.4552),
+    MunicipioAgro("4119905", "Ponta Grossa", "PR", "Soja / Milho", -25.0916, -50.1668),
     MunicipioAgro("5107925", "Sorriso", "MT", "Soja / Milho", -12.5425, -55.7211),
+    MunicipioAgro("5107909", "Sinop", "MT", "Soja / Milho", -11.8604, -55.5091),
+    MunicipioAgro("5105259", "Lucas do Rio Verde", "MT", "Soja / Milho", -13.0583, -55.9042),
     MunicipioAgro("5218805", "Rio Verde", "GO", "Soja / Milho", -17.7923, -50.9192),
-    MunicipioAgro("3543402", "Ribeirão Preto", "SP", "Cana-de-açúcar", -21.1704, -47.8103),
+    MunicipioAgro("5211909", "Jataí", "GO", "Soja / Milho", -17.8814, -51.7144),
+    MunicipioAgro("5003702", "Dourados", "MS", "Soja / Milho", -22.2231, -54.8120),
     MunicipioAgro("2903201", "Barreiras", "BA", "Algodão / Soja", -12.1483, -44.9969),
+    MunicipioAgro("2928901", "São Desidério", "BA", "Soja / Algodão", -12.3627, -44.9746),
+    MunicipioAgro("4314100", "Passo Fundo", "RS", "Soja / Trigo", -28.2628, -52.4067),
+    MunicipioAgro("2101400", "Balsas", "MA", "Soja / Milho", -7.5325, -46.0356),
 ]
 
 
@@ -47,11 +55,30 @@ def _build_session() -> requests.Session:
     return session
 
 
+def _parse_open_meteo_daily(municipio: MunicipioAgro, payload: Dict[str, Any]) -> pd.DataFrame:
+    """Converte payload diário da Open-Meteo (Archive ou Forecast) em DataFrame."""
+    daily = payload.get("daily", {})
+    dates = daily.get("time", [])
+    if not dates:
+        return pd.DataFrame()
+
+    return pd.DataFrame(
+        {
+            "codigo_ibge": municipio.codigo_ibge,
+            "data": pd.to_datetime(dates).date,
+            "temp_max_c": daily.get("temperature_2m_max"),
+            "temp_min_c": daily.get("temperature_2m_min"),
+            "precipitacao_mm": daily.get("precipitation_sum"),
+            "et0_mm": daily.get("et0_fao_evapotranspiration"),
+        }
+    )
+
+
 def fetch_open_meteo_daily(
     municipio: MunicipioAgro,
     start_date: str,
     end_date: str,
-    timeout: int = 20,
+    timeout: int = 30,
 ) -> pd.DataFrame:
     """Consulta séries diárias históricas de clima na Open-Meteo Archive API."""
     url = "https://archive-api.open-meteo.com/v1/archive"
@@ -74,32 +101,45 @@ def fetch_open_meteo_daily(
         resp.raise_for_status()
         payload = resp.json()
 
-    daily = payload.get("daily", {})
-    dates = daily.get("time", [])
-    if not dates:
-        return pd.DataFrame()
+    return _parse_open_meteo_daily(municipio, payload)
 
-    df = pd.DataFrame(
-        {
-            "codigo_ibge": municipio.codigo_ibge,
-            "data": pd.to_datetime(dates).date,
-            "temp_max_c": daily.get("temperature_2m_max"),
-            "temp_min_c": daily.get("temperature_2m_min"),
-            "precipitacao_mm": daily.get("precipitation_sum"),
-            "et0_mm": daily.get("et0_fao_evapotranspiration"),
-        }
-    )
-    return df
+
+def fetch_open_meteo_forecast_14d(
+    municipio: MunicipioAgro,
+    forecast_days: int = 14,
+    timeout: int = 20,
+) -> pd.DataFrame:
+    """Consulta previsão climática de curto prazo (próximos 14 dias) na Open-Meteo Forecast API."""
+    url = "https://api.open-meteo.com/v1/forecast"
+    params: Dict[str, Any] = {
+        "latitude": municipio.latitude,
+        "longitude": municipio.longitude,
+        "forecast_days": forecast_days,
+        "daily": [
+            "temperature_2m_max",
+            "temperature_2m_min",
+            "precipitation_sum",
+            "et0_fao_evapotranspiration",
+        ],
+        "timezone": "America/Sao_Paulo",
+    }
+
+    with _build_session() as session:
+        resp = session.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
+
+    return _parse_open_meteo_daily(municipio, payload)
 
 
 def fetch_ibge_pam_soja(
     municipios: List[MunicipioAgro],
     anos: List[int] | None = None,
-    timeout: int = 20,
+    timeout: int = 30,
 ) -> pd.DataFrame:
-    """Consulta quantidade produzida e rendimento médio de Soja (PAM/IBGE SIDRA)."""
+    """Consulta quantidade produzida e rendimento médio de Soja (PAM/IBGE SIDRA, 10 anos)."""
     if anos is None:
-        anos = [2021, 2022, 2023]
+        anos = list(range(2014, 2024))
 
     codigos = ",".join(m.codigo_ibge for m in municipios)
     periodos = "|".join(str(a) for a in anos)
