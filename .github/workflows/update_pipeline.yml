@@ -2,8 +2,9 @@ name: Update Agro Climate Pipeline
 
 on:
   schedule:
-    # Executa toda segunda-feira às 09:00 UTC (06:00 BRT)
-    - cron: "0 9 * * 1"
+    # Executa 2x por semana (segunda e quinta às 09:00 UTC / 06:00 BRT)
+    # para manter o banco gratuito do Supabase sempre ativo (< 7 dias sem uso)
+    - cron: "0 9 * * 1,4"
   workflow_dispatch:
 
 jobs:
