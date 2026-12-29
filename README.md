@@ -1,5 +1,11 @@
 # Monitor Climático-Agrícola, Alertas 14 Dias & Previsão de Safra (ML)
 
+[![CI](https://github.com/tiago-kv/monitor-agro-clima-cloud/actions/workflows/ci.yml/badge.svg)](https://github.com/tiago-kv/monitor-agro-clima-cloud/actions/workflows/ci.yml)
+[![DataOps Semanal](https://github.com/tiago-kv/monitor-agro-clima-cloud/actions/workflows/update_pipeline.yml/badge.svg)](https://github.com/tiago-kv/monitor-agro-clima-cloud/actions/workflows/update_pipeline.yml)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
+![PostgreSQL & Supabase](https://img.shields.io/badge/Cloud%20SQL-PostgreSQL%20%7C%20Supabase-336791)
+![LightGBM & Streamlit](https://img.shields.io/badge/ML%20%26%20App-LightGBM%20%7C%20Streamlit-15803D)
+
 Pipeline de Engenharia de Dados, Analytics e Machine Learning para monitoramento de **12 polos agrícolas brasileiros** (PR, MT, GO, MS, BA, RS e MA), integrando:
 1. **Histórico Climático (Open-Meteo Archive):** `51.492` registros diários (2013–2025) com Balanço Hídrico (`Chuva − ET0`) e Graus-Dia (`GDD base 10°C`).
 2. **Previsão Climática 14 Dias (Open-Meteo Forecast):** projeção diária de chuva e ET0 com geração automática de **alertas de déficit hídrico (`ALTO`, `MODERADO`, `BAIXO`)** em SQL (`vw_alertas_deficit_14d`).
